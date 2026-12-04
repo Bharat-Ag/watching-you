@@ -15,6 +15,7 @@ type ShareView = {
   language: string;
   textColor: TextColor;
   share_count: number;
+  expiresAt: string;
 };
 
 type LoadState = "loading" | "ready" | "locked" | "error";
@@ -33,6 +34,7 @@ export default function SharedCode({ shareId }: { shareId: string }) {
   const [busy, setBusy] = useState(false);
   const documentRef = useRef<Y.Doc | null>(null);
   const codeRef = useRef("");
+  const gutterRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -83,12 +85,18 @@ export default function SharedCode({ shareId }: { shareId: string }) {
   }, [shareId]);
 
   useEffect(() => {
-    if (state !== "ready") return;
+    if (state !== "ready" || !share) return;
+    const expiryDelay = new Date(share.expiresAt).getTime() - Date.now();
+    if (expiryDelay <= 0) {
+      window.location.replace("/");
+      return;
+    }
     const document = new Y.Doc();
     documentRef.current = document;
+    const expiryTimer = window.setTimeout(() => window.location.replace("/"), expiryDelay);
     const base = new URL(apiUrl("/"), window.location.href);
     base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-    const provider = new HocuspocusProvider({ url: base.origin, name: shareId, document });
+    const provider = new HocuspocusProvider({ url: base.origin, name: shareId, document, sessionAwareness: false });
     const sharedCode = document.getText("code");
     const settings = document.getMap<string>("settings");
     const onTextChange = () => {
@@ -108,6 +116,7 @@ export default function SharedCode({ shareId }: { shareId: string }) {
     provider.on("status", onStatus);
     provider.on("synced", () => setConnectionStatus("Live"));
     return () => {
+      window.clearTimeout(expiryTimer);
       sharedCode.unobserve(onTextChange);
       settings.unobserve(onSettingsChange);
       provider.off("status", onStatus);
@@ -115,7 +124,7 @@ export default function SharedCode({ shareId }: { shareId: string }) {
       document.destroy();
       documentRef.current = null;
     };
-  }, [shareId, state]);
+  }, [share, shareId, state]);
 
   async function unlock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -190,7 +199,7 @@ export default function SharedCode({ shareId }: { shareId: string }) {
   }
 
   return (
-    <main className="app-shell">
+    <main className="app-shell shared-app">
       {state === "loading" && <div className="center-state"><span className="spinner" />Opening your snippet…</div>}
       {state === "error" && <div className="center-state"><h1>Couldn’t open this snippet</h1><p>{message}</p><a className="text-link" href="/">Back to Watching You</a></div>}
       {state === "locked" && (
@@ -219,9 +228,9 @@ export default function SharedCode({ shareId }: { shareId: string }) {
               <div className="shared-toolbar-actions"><span className="save-status" role="status">{linkCopied ? "Link copied" : connectionStatus}</span><button className="copy-button" type="button" onClick={shareLink}>{linkCopied ? "Copied" : "Share code ↗"}</button></div>
             </div>
             <div className="code-entry view-code">
-              <div className="line-gutter" aria-hidden="true">{code.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}</div>
+              <div className="line-gutter" ref={gutterRef} aria-hidden="true">{code.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}</div>
               <label className="sr-only" htmlFor="shared-code">Shared code. Anyone with this link can edit.</label>
-              <textarea id="shared-code" value={code} onChange={(event) => editCode(event.target.value)} spellCheck={false} maxLength={100_000} style={{ color: textColors[textColor] }} />
+              <textarea id="shared-code" value={code} onChange={(event) => editCode(event.target.value)} onScroll={(event) => { if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop; }} spellCheck={false} maxLength={100_000} style={{ color: textColors[textColor] }} />
             </div>
           </div>
         </section>

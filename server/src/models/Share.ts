@@ -93,5 +93,6 @@ export function publicShare(share: ShareDocument) {
     language: share.language,
     textColor: share.text_color,
     share_count: share.share_count,
+    expiresAt: share.expires_at,
   };
 }

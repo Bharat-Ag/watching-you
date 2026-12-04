@@ -33,9 +33,10 @@ const [{ Hocuspocus }, { default: crossws }, Y] = await Promise.all([
 const collaboration = new Hocuspocus({
   async onLoadDocument({ documentName }) {
     await connectToDatabase();
-    const share = await Share.findById(documentName);
+    const shareId = documentName.split("\0", 1)[0];
+    const share = await Share.findById(shareId);
     if (!share || !share.expires_at || share.expires_at.getTime() <= Date.now()) {
-      throw new Error("Share not found or expired.");
+      throw new Error(`Share ${shareId} not found or expired.`);
     }
     const document = new Y.Doc();
     if (share.collab_state) Y.applyUpdate(document, share.collab_state);
@@ -47,7 +48,8 @@ const collaboration = new Hocuspocus({
     return document;
   },
   async onStoreDocument({ document, documentName, instance }) {
-    const share = await Share.findById(documentName);
+    const shareId = documentName.split("\0", 1)[0];
+    const share = await Share.findById(shareId);
     if (!share || !share.expires_at || share.expires_at.getTime() <= Date.now()) {
       await instance.closeConnections(documentName);
       return;
@@ -58,7 +60,7 @@ const collaboration = new Hocuspocus({
     const language = settings.get("language");
     const textColor = settings.get("textColor");
     await Share.updateOne(
-      { _id: documentName, expires_at: { $gt: new Date() } },
+      { _id: shareId, expires_at: { $gt: new Date() } },
       {
         $set: {
           code: code.toString(),
