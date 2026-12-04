@@ -1,8 +1,12 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { HocuspocusProvider } from "@hocuspocus/provider";
+import * as Y from "yjs";
 import { apiUrl } from "@/lib/api";
-import { textColors, type TextColor } from "@/lib/text-colors";
+import { isTextColor, textColorOptions, textColors, type TextColor } from "@/lib/text-colors";
+
+const languages = ["plaintext", "javascript", "typescript", "python", "html", "css", "json", "sql", "bash"];
 
 type ShareView = {
   id: string;
@@ -13,41 +17,59 @@ type ShareView = {
   share_count: number;
 };
 
-type LoadState = "loading" | "ready" | "locked" | "missing" | "error";
-const LOCK_AFTER_MS = 5 * 60 * 1000;
+type LoadState = "loading" | "ready" | "locked" | "error";
+const accessKeyStorageKey = (shareId: string) => `codeshare-access-key:${shareId}`;
 
 export default function SharedCode({ shareId }: { shareId: string }) {
   const [share, setShare] = useState<ShareView | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const [key, setKey] = useState("");
+  const [code, setCode] = useState("");
+  const [language, setLanguage] = useState("plaintext");
+  const [textColor, setTextColor] = useState<TextColor>("dark");
+  const [connectionStatus, setConnectionStatus] = useState("Connecting…");
+  const [linkCopied, setLinkCopied] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const lockTimer = useRef<number | null>(null);
-
-  const lock = useCallback(() => {
-    setShare(null);
-    setState("locked");
-    setKey("");
-    setMessage("This share is locked. Enter the current access key to continue.");
-  }, []);
+  const documentRef = useRef<Y.Doc | null>(null);
+  const codeRef = useRef("");
 
   useEffect(() => {
     let active = true;
-    fetch(apiUrl(`/api/shares/${shareId}`), { cache: "no-store" })
+    const storageKey = accessKeyStorageKey(shareId);
+    let savedKey = "";
+    try {
+      savedKey = window.localStorage.getItem(storageKey) ?? "";
+    } catch {
+      // Continue with manual key entry when browser storage is unavailable.
+    }
+
+    fetch(apiUrl(`/api/shares/${shareId}`), {
+      cache: "no-store",
+      headers: savedKey ? { "x-access-key": savedKey } : undefined,
+    })
       .then(async (response) => {
         const result = await response.json();
         if (!active) return;
         if (response.status === 401) {
+          try {
+            window.localStorage.removeItem(storageKey);
+          } catch {
+            // Ignore unavailable browser storage.
+          }
           setState("locked");
-          setMessage(result.error ?? "Enter the current access key.");
+          setMessage(result.error ?? "Enter the current access key or master key.");
         } else if (response.status === 404) {
-          setState("missing");
+          window.location.replace("/");
         } else if (!response.ok) {
           setState("error");
           setMessage(result.error ?? "Could not load this share.");
         } else {
           setShare(result as ShareView);
+          setCode((result as ShareView).code);
+          codeRef.current = (result as ShareView).code;
+          setLanguage((result as ShareView).language);
+          setTextColor((result as ShareView).textColor);
           setState("ready");
         }
       })
@@ -62,36 +84,38 @@ export default function SharedCode({ shareId }: { shareId: string }) {
 
   useEffect(() => {
     if (state !== "ready") return;
-    const clearLockTimer = () => {
-      if (lockTimer.current !== null) window.clearTimeout(lockTimer.current);
-      lockTimer.current = null;
+    const document = new Y.Doc();
+    documentRef.current = document;
+    const base = new URL(apiUrl("/"), window.location.href);
+    base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+    const provider = new HocuspocusProvider({ url: base.origin, name: shareId, document });
+    const sharedCode = document.getText("code");
+    const settings = document.getMap<string>("settings");
+    const onTextChange = () => {
+      const next = sharedCode.toString();
+      codeRef.current = next;
+      setCode(next);
     };
-    const resetLockTimer = () => {
-      clearLockTimer();
-      lockTimer.current = window.setTimeout(lock, LOCK_AFTER_MS);
+    const onSettingsChange = () => {
+      const nextLanguage = settings.get("language");
+      const nextColor = settings.get("textColor");
+      if (typeof nextLanguage === "string") setLanguage(nextLanguage);
+      if (isTextColor(nextColor)) setTextColor(nextColor);
     };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        clearLockTimer();
-        lock();
-      } else {
-        resetLockTimer();
-      }
-    };
-
-    resetLockTimer();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    for (const event of ["pointerdown", "keydown", "touchstart"]) {
-      window.addEventListener(event, resetLockTimer, { passive: true });
-    }
+    const onStatus = ({ status }: { status: string }) => setConnectionStatus(status === "connected" ? "Live" : "Reconnecting…");
+    sharedCode.observe(onTextChange);
+    settings.observe(onSettingsChange);
+    provider.on("status", onStatus);
+    provider.on("synced", () => setConnectionStatus("Live"));
     return () => {
-      clearLockTimer();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      for (const event of ["pointerdown", "keydown", "touchstart"]) {
-        window.removeEventListener(event, resetLockTimer);
-      }
+      sharedCode.unobserve(onTextChange);
+      settings.unobserve(onSettingsChange);
+      provider.off("status", onStatus);
+      provider.destroy();
+      document.destroy();
+      documentRef.current = null;
     };
-  }, [state, lock]);
+  }, [shareId, state]);
 
   async function unlock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,7 +132,15 @@ export default function SharedCode({ shareId }: { shareId: string }) {
         setMessage(result.error ?? "That key did not work.");
         return;
       }
+      try {
+        window.localStorage.setItem(accessKeyStorageKey(shareId), key);
+      } catch {
+        // The snippet is unlocked even if browser storage is unavailable.
+      }
       setShare(result as ShareView);
+      setCode((result as ShareView).code);
+      setLanguage((result as ShareView).language);
+      setTextColor((result as ShareView).textColor);
       setState("ready");
       setKey("");
     } catch {
@@ -118,52 +150,80 @@ export default function SharedCode({ shareId }: { shareId: string }) {
     }
   }
 
-  async function copyCode() {
-    if (!share) return;
+  function editCode(value: string) {
+    const document = documentRef.current;
+    if (document) {
+      const current = document.getText("code").toString();
+      let start = 0;
+      while (start < current.length && start < value.length && current[start] === value[start]) start += 1;
+      let end = 0;
+      while (end < current.length - start && end < value.length - start && current[current.length - 1 - end] === value[value.length - 1 - end]) end += 1;
+      document.transact(() => {
+        const removed = current.length - start - end;
+        if (removed) document.getText("code").delete(start, removed);
+        const inserted = value.slice(start, value.length - end);
+        if (inserted) document.getText("code").insert(start, inserted);
+      });
+    }
+    setCode(value);
+    codeRef.current = value;
+  }
+
+  function editSettings(nextLanguage: string, nextTextColor: TextColor) {
+    const settings = documentRef.current?.getMap<string>("settings");
+    if (settings) documentRef.current?.transact(() => {
+      settings.set("language", nextLanguage);
+      settings.set("textColor", nextTextColor);
+    });
+    setLanguage(nextLanguage);
+    setTextColor(nextTextColor);
+  }
+
+  async function shareLink() {
     try {
-      await navigator.clipboard.writeText(share.code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(window.location.href);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 1800);
     } catch {
-      setMessage("Clipboard access failed. Select and copy the code manually.");
+      setMessage("Clipboard access failed. Copy the link from your address bar.");
     }
   }
 
   return (
     <main className="app-shell">
       {state === "loading" && <div className="center-state"><span className="spinner" />Opening your snippet…</div>}
-      {state === "missing" && <div className="center-state"><h1>Snippet not found</h1><p>This link may be incorrect or unavailable.</p><a className="text-link" href="/">Create a new snippet</a></div>}
-      {state === "error" && <div className="center-state"><h1>Couldn’t open this snippet</h1><p>{message}</p><a className="text-link" href="/">Back to CodeShare</a></div>}
+      {state === "error" && <div className="center-state"><h1>Couldn’t open this snippet</h1><p>{message}</p><a className="text-link" href="/">Back to Watching You</a></div>}
       {state === "locked" && (
         <section className="lock-card">
           <div className="lock-icon" aria-hidden="true">⌑</div>
           <div className="eyebrow">A quick security check</div>
-          <h1>Enter the access key</h1>
-          <p>{message || "This snippet needs its current access key."}</p>
+          <h1>Enter an access key</h1>
+          <p>{message || "Use the current access key or master key."}</p>
           <form onSubmit={unlock}>
-            <label htmlFor="access-key">Access key</label>
-            <input id="access-key" value={key} onChange={(event) => setKey(event.target.value.toUpperCase())} placeholder="Enter the 16-character key" autoComplete="off" autoFocus maxLength={16} required />
+            <label htmlFor="access-key">Access key or master key</label>
+            <input id="access-key" value={key} onChange={(event) => setKey(event.target.value.toUpperCase())} placeholder="Enter your key" autoComplete="off" autoFocus required />
             {message && <p className="inline-error" role="alert">{message}</p>}
-            <button className="share-button full-button" type="submit" disabled={busy || key.length !== 16}>{busy ? "Checking key…" : "Unlock snippet"} <span aria-hidden="true">→</span></button>
+            <button className="share-button full-button" type="submit" disabled={busy || !key}>{busy ? "Checking key…" : "Unlock snippet"} <span aria-hidden="true">→</span></button>
           </form>
           <a className="text-link" href="/">Make your own snippet</a>
         </section>
       )}
       {state === "ready" && share && (
         <section className="shared-workspace">
-          <div className="shared-heading">
-            <div><div className="eyebrow">Shared snippet</div><h1>{share.title}</h1></div>
-            <button className="copy-button" type="button" onClick={copyCode}>{copied ? "Copied" : "Copy code"}</button>
-          </div>
           <div className="editor-card shared-editor">
-            <div className="editor-toolbar"><span className="language-pill">{share.language}</span><span className="read-only-label"><span className="live-dot" /> Read only</span></div>
+            <div className="editor-toolbar">
+              <div className="toolbar-controls">
+                <label className="language-select"><span className="sr-only">Language</span><select value={language} onChange={(event) => editSettings(event.target.value, textColor)}>{languages.map((item) => <option key={item}>{item}</option>)}</select></label>
+                <label className="text-color-select"><span className="sr-only">Code text color</span><span className="color-preview" style={{ backgroundColor: textColors[textColor] }} /><select value={textColor} onChange={(event) => { if (isTextColor(event.target.value)) editSettings(language, event.target.value); }}>{textColorOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+              </div>
+              <div className="shared-toolbar-actions"><span className="save-status" role="status">{linkCopied ? "Link copied" : connectionStatus}</span><button className="copy-button" type="button" onClick={shareLink}>{linkCopied ? "Copied" : "Share code ↗"}</button></div>
+            </div>
             <div className="code-entry view-code">
-              <div className="line-gutter" aria-hidden="true">{share.code.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}</div>
-              <pre style={{ color: textColors[share.textColor] }}><code>{share.code}</code></pre>
+              <div className="line-gutter" aria-hidden="true">{code.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}</div>
+              <label className="sr-only" htmlFor="shared-code">Shared code. Anyone with this link can edit.</label>
+              <textarea id="shared-code" value={code} onChange={(event) => editCode(event.target.value)} spellCheck={false} maxLength={100_000} style={{ color: textColors[textColor] }} />
             </div>
           </div>
-          <p className="shared-note">This snippet locks when you switch tabs or after 5 minutes of inactivity.</p>
-          {message && <p className="error-message" role="alert">{message}</p>}
         </section>
       )}
     </main>

@@ -8,7 +8,7 @@ export async function connectToDatabase() {
   const uri = process.env.MONGODB_URI;
   if (!uri) throw new Error("MONGODB_URI is not configured.");
 
-  connectionPromise ??= mongoose.connect(uri).catch((error: unknown) => {
+  connectionPromise ??= mongoose.connect(uri, { dbName: "codeshare" }).catch((error: unknown) => {
     connectionPromise = null;
     throw error;
   });
