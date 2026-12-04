@@ -21,6 +21,12 @@ type ShareView = {
 type LoadState = "loading" | "ready" | "locked" | "error";
 const accessKeyStorageKey = (shareId: string) => `codeshare-access-key:${shareId}`;
 
+// Lock instantly when the tab is hidden (tab switch / minimize) or the window loses focus.
+// Lock after this much time with no mouse/keyboard/touch/scroll activity on the page.
+// 0 disables the idle lock (only tab switch / minimize / focus loss will lock).
+const IDLE_LOCK_MS = 15 * 1000;
+const activityEvents = ["mousemove", "mousedown", "keydown", "touchstart", "wheel", "scroll"] as const;
+
 export default function SharedCode({ shareId }: { shareId: string }) {
   const [share, setShare] = useState<ShareView | null>(null);
   const [state, setState] = useState<LoadState>("loading");
@@ -125,6 +131,46 @@ export default function SharedCode({ shareId }: { shareId: string }) {
       documentRef.current = null;
     };
   }, [share, shareId, state]);
+
+  useEffect(() => {
+    if (state !== "ready") return;
+    let idleTimer = 0;
+
+    const lock = () => {
+      try {
+        window.localStorage.removeItem(accessKeyStorageKey(shareId));
+      } catch {
+        // Ignore unavailable browser storage.
+      }
+      setShare(null);
+      setCode("");
+      codeRef.current = "";
+      setKey("");
+      setMessage("You left this snippet, so it was locked. Enter the access key to continue.");
+      setState("locked");
+    };
+    const resetIdle = () => {
+      if (IDLE_LOCK_MS <= 0) return;
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(lock, IDLE_LOCK_MS);
+    };
+    const onVisibility = () => { if (document.visibilityState === "hidden") lock(); };
+
+    if (document.visibilityState === "hidden") {
+      lock();
+      return;
+    }
+    resetIdle();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", lock);
+    activityEvents.forEach((name) => window.addEventListener(name, resetIdle, { passive: true, capture: true }));
+    return () => {
+      window.clearTimeout(idleTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", lock);
+      activityEvents.forEach((name) => window.removeEventListener(name, resetIdle, { capture: true }));
+    };
+  }, [shareId, state]);
 
   async function unlock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
