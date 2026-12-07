@@ -24,7 +24,7 @@ const accessKeyStorageKey = (shareId: string) => `codeshare-access-key:${shareId
 // Lock instantly when the tab is hidden (tab switch / minimize) or the window loses focus.
 // Lock after this much time with no mouse/keyboard/touch/scroll activity on the page.
 // 0 disables the idle lock (only tab switch / minimize / focus loss will lock).
-const IDLE_LOCK_MS = 15 * 1000;
+const IDLE_LOCK_MS = 2 * 60 * 1000;
 const activityEvents = ["mousemove", "mousedown", "keydown", "touchstart", "wheel", "scroll"] as const;
 
 export default function SharedCode({ shareId }: { shareId: string }) {
