@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { apiUrl } from "@/lib/api";
@@ -41,6 +41,18 @@ export default function SharedCode({ shareId }: { shareId: string }) {
   const documentRef = useRef<Y.Doc | null>(null);
   const codeRef = useRef("");
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const selectionRef = useRef<[number, number] | null>(null);
+  const localEditRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    const selection = selectionRef.current;
+    if (textarea && selection && window.document.activeElement === textarea) {
+      textarea.setSelectionRange(...selection);
+      selectionRef.current = null;
+    }
+  }, [code]);
 
   useEffect(() => {
     let active = true;
@@ -105,7 +117,26 @@ export default function SharedCode({ shareId }: { shareId: string }) {
     const provider = new HocuspocusProvider({ url: base.origin, name: shareId, document, sessionAwareness: false });
     const sharedCode = document.getText("code");
     const settings = document.getMap<string>("settings");
-    const onTextChange = () => {
+    const onTextChange = (event: Y.YTextEvent) => {
+      const textarea = textareaRef.current;
+      if (!localEditRef.current && textarea && window.document.activeElement === textarea) {
+        let start = textarea.selectionStart;
+        let end = textarea.selectionEnd;
+        let index = 0;
+        for (const change of event.delta) {
+          if (change.retain !== undefined) index += change.retain;
+          else if (change.insert !== undefined) {
+            const length = typeof change.insert === "string" ? change.insert.length : 0;
+            if (index <= start) start += length;
+            if (index <= end) end += length;
+            index += length;
+          } else if (change.delete !== undefined) {
+            if (index < start) start -= Math.min(change.delete, start - index);
+            if (index < end) end -= Math.min(change.delete, end - index);
+          }
+        }
+        selectionRef.current = [start, end];
+      }
       const next = sharedCode.toString();
       codeRef.current = next;
       setCode(next);
@@ -213,12 +244,17 @@ export default function SharedCode({ shareId }: { shareId: string }) {
       while (start < current.length && start < value.length && current[start] === value[start]) start += 1;
       let end = 0;
       while (end < current.length - start && end < value.length - start && current[current.length - 1 - end] === value[value.length - 1 - end]) end += 1;
-      document.transact(() => {
-        const removed = current.length - start - end;
-        if (removed) document.getText("code").delete(start, removed);
-        const inserted = value.slice(start, value.length - end);
-        if (inserted) document.getText("code").insert(start, inserted);
-      });
+      localEditRef.current = true;
+      try {
+        document.transact(() => {
+          const removed = current.length - start - end;
+          if (removed) document.getText("code").delete(start, removed);
+          const inserted = value.slice(start, value.length - end);
+          if (inserted) document.getText("code").insert(start, inserted);
+        });
+      } finally {
+        localEditRef.current = false;
+      }
     }
     setCode(value);
     codeRef.current = value;
@@ -276,7 +312,7 @@ export default function SharedCode({ shareId }: { shareId: string }) {
             <div className="code-entry view-code">
               <div className="line-gutter" ref={gutterRef} aria-hidden="true">{code.split("\n").map((_, index) => <span key={index}>{index + 1}</span>)}</div>
               <label className="sr-only" htmlFor="shared-code">Shared code. Anyone with this link can edit.</label>
-              <textarea id="shared-code" value={code} onChange={(event) => editCode(event.target.value)} onScroll={(event) => { if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop; }} spellCheck={false} maxLength={100_000} style={{ color: textColors[textColor] }} />
+              <textarea ref={textareaRef} id="shared-code" value={code} onChange={(event) => editCode(event.target.value)} onScroll={(event) => { if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop; }} spellCheck={false} maxLength={100_000} style={{ color: textColors[textColor] }} />
             </div>
           </div>
         </section>
